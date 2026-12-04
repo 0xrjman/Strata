@@ -580,7 +580,8 @@ public:
     // checkpoints older than that one.  A subagent's successive turns parked one such copy each, and make_room's
     // oldest-first eviction then pushed the parent conversation out after `slots` turns.  An entry without
     // checkpoints, or whose deepest checkpoint the outgoing chain does not hold (another conversation that only
-    // shares the system prompt's root with it), is kept.  Returns how many were dropped.
+    // shares the system prompt's root with it), is kept.  A checkpoint match also requires the outgoing
+    // live or checkpoint depth to cover the parked live depth.  Returns how many were dropped.
     // An entry whose LIVE tokens are a prefix of (or equal to) `ids` (same pictures, same steering, no pinned shared
     // prefix) is superseded as well: the conversation only appends, so the longer snapshot serves every resume the older
     // one could.  Without this the older snapshots of a long agent conversation (whose deepest checkpoint the new chain
@@ -613,6 +614,8 @@ public:
                 if (k.ids == c.ids && k.imgs == c.imgs) return true;
             return false;
         };
+        size_t out_max = ids.size();
+        for (const auto& k : checkpoints) out_max = std::max(out_max, k.ids.size());
         size_t dropped = 0;
         for (size_t i = 0; i < entries_.size();) {
             const auto& e = entries_[i];
@@ -624,7 +627,8 @@ public:
 #else
             if (e.cvec == cvec && !(guarded_ != 0 && serials_[i] == guarded_) &&
 #endif
-                ((deepest && !deepest->ids.empty() && held(*deepest)) || live_extended_by(e, ids, images))) {
+                ((deepest && !deepest->ids.empty() && held(*deepest) && e.live.ids.size() <= out_max) ||
+                 live_extended_by(e, ids, images))) {
                 if (dropped_tokens) dropped_tokens->push_back(e.live.ids.size());
                 bytes_ -= e.bytes();
                 erase(i);
@@ -655,18 +659,20 @@ public:
                 if (k.ids == c.ids && k.imgs == c.imgs) return true;
             return false;
         };
+        size_t out_max = ids.size();
+        for (const auto& k : checkpoints) out_max = std::max(out_max, k.ids.size());
         for (size_t i = 0; i < entries_.size(); ++i) {
             const auto& e = entries_[i];
             const ConversationCheckpoint* deepest = nullptr;
             for (const auto& c : e.checkpoints)
                 if (!deepest || c.ids.size() > deepest->ids.size()) deepest = &c;
 #ifdef STRATA_WITH_LOOP
-            if (e.cvec != cvec || e.loop_key != loop_key || !deepest || deepest->ids.empty() || !held(*deepest) ||
+            if (e.cvec != cvec || e.loop_key != loop_key || (guarded_ != 0 && serials_[i] == guarded_)) continue;
 #else
-            if (e.cvec != cvec || !deepest || deepest->ids.empty() || !held(*deepest) ||
+            if (e.cvec != cvec || (guarded_ != 0 && serials_[i] == guarded_)) continue;
 #endif
-                (guarded_ != 0 && serials_[i] == guarded_))
-                continue;
+            const bool holds = deepest && !deepest->ids.empty() && held(*deepest) && e.live.ids.size() <= out_max;
+            if (!holds && !live_extended_by(e, ids, images)) continue;
             for (const auto& c : e.checkpoints)
                 if (!held(c)) return true;
         }
@@ -684,6 +690,8 @@ public:
 #else
                                 const std::vector<ConversationCheckpoint>& checkpoints, bool cvec) const {
 #endif
+        size_t out_max = ids.size();
+        for (const auto& k : checkpoints) out_max = std::max(out_max, k.ids.size());
         size_t longest = 0;
         for (const auto& e : entries_) {
 #ifdef STRATA_WITH_LOOP
@@ -697,7 +705,7 @@ public:
             bool holds = deepest && !deepest->ids.empty() && deepest->ids == ids && deepest->imgs == images;
             for (const auto& k : checkpoints)
                 if (deepest && !deepest->ids.empty() && !holds && k.ids == deepest->ids && k.imgs == deepest->imgs) holds = true;
-            if (holds) longest = std::max(longest, deepest->ids.size());
+            if (holds && e.live.ids.size() <= out_max) longest = std::max(longest, deepest->ids.size());
             else if (live_extended_by(e, ids, images)) longest = std::max(longest, e.live.ids.size());   // (no checkpoint chain to report)
         }
         return longest;

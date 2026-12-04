@@ -736,7 +736,7 @@ int main() {
     }
     {
         // what is NOT superseded: another conversation sharing only the root, an entry without checkpoints, the
-        // other steering mode, a branch whose deepest checkpoint the new chain does not hold
+        // other steering mode, and branches whose deepest checkpoint or live depth the new chain does not cover
         auto cp = [](std::vector<int32_t> ids) { ConversationCheckpoint c; c.ids = std::move(ids); return c; };
         ConversationCache cache(1 << 20, 8);
         SavedConversation other = image({1, 2, 3, 4, 50, 51, 52});
@@ -755,12 +755,16 @@ int main() {
         check(cache.size() == 5 && cache.superseded() == 0, "none of them is superseded");
         SavedConversation same_state = image({1, 2, 3, 4, 60, 70});   // live equal to the branch's deepest point
         same_state.checkpoints = {cp({1, 2, 3, 4})};
-        check(cache.put(std::move(same_state)) && cache.superseded() == 1 && cache.size() == 5,
-              "the live state equal to an entry's deepest checkpoint supersedes it");
+        check(cache.parked_prefix_tokens(same_state.live.ids, {}, same_state.checkpoints, true) == 0,
+              "park gain skips the deeper branch");
+        check(cache.put(std::move(same_state)) && cache.superseded() == 0 && cache.size() == 6,
+              "holding an entry's deepest checkpoint does not supersede its deeper live state");
+        const auto resume = cache.best(std::vector<int64_t>{1, 2, 3, 4, 60, 70, 71, 99}, {}, true);
+        check(resume.live && resume.tokens == 7, "the deeper branch still resumes at full live depth");
         SavedConversation huge = image({1, 2, 3, 4, 60, 80});
         huge.checkpoints = {cp({1, 2, 3, 4}), cp({1, 2, 3, 4, 60})};
         huge.live.gdn.resize(2 << 20);
-        check(!cache.put(std::move(huge)) && cache.size() == 5 && cache.superseded() == 1,
+        check(!cache.put(std::move(huge)) && cache.size() == 6 && cache.superseded() == 0,
               "an oversized put drops nothing");
     }
     {
@@ -1184,6 +1188,8 @@ int main() {
         const std::vector<int32_t> slot_ids{1, 2, 3, 4, 10, 11, 12, 20, 21};          // the slot decoded the reply
         const std::vector<ConversationCheckpoint> slot_chain{cp({1, 2, 3, 4, 10, 11})};   // the admission's only one
         check(cache.supersedes_richer(slot_ids, {}, slot_chain, true), "the slot's park would drop the root checkpoint");
+        check(!cache.supersedes_richer(slot_chain.front().ids, {}, slot_chain, true),
+              "a shallow slot leaves the deeper main copy and its root intact");
         const std::vector<ConversationCheckpoint> full_chain{cp({1, 2, 3, 4}), cp({1, 2, 3, 4, 10, 11})};
         check(!cache.supersedes_richer(slot_ids, {}, full_chain, true), "a chain that holds both loses nothing");
         check(!cache.supersedes_richer(slot_ids, {}, slot_chain, false), "steering mode is isolated");
